@@ -1388,6 +1388,135 @@
     );
 
     QUnit.test(
+      'throws instead of returning a force-removed rawtext root (mXSS reparse)',
+      (assert) => {
+        // A <style> passed as the IN_PLACE root whose text content already
+        // carries its own end tag is force-removed by the ELEMENT_MARKUP_PROBE
+        // mXSS canary: its literal serialization ("</style><img ...>") re-opens
+        // markup on an HTML reparse. _neutralizeSubtree cancels the attribute
+        // axis (the onclick below) but cannot defang rawtext text, so the
+        // detached root must not be handed back to the caller. Fail closed —
+        // assert the return contract, not merely a scrubbed textContent, so a
+        // future refactor cannot pass by defanging text while still returning.
+        const dirty = document.createElement('style');
+        dirty.setAttribute('onclick', 'alert(1)');
+        dirty.textContent = '</style><img src=x onerror=alert(1)>';
+        document.body.appendChild(dirty);
+
+        assert.throws(
+          () => DOMPurify.sanitize(dirty, { IN_PLACE: true }),
+          /refusing to sanitize in place/,
+          'force-removed rawtext root is not returned'
+        );
+        assert.ok(
+          DOMPurify.removed.some((entry) => entry.element === dirty),
+          'root was recorded as removed during the aborted call'
+        );
+
+        if (dirty.parentNode) {
+          dirty.parentNode.removeChild(dirty);
+        }
+        window.xssed = false;
+      }
+    );
+
+    QUnit.test(
+      'still returns the root when a rawtext CHILD (not the root) is removed',
+      (assert) => {
+        // The fail-closed guard must fire ONLY when the ROOT itself is
+        // force-removed. A dangerous rawtext child is detached from the
+        // returned root as usual; the root remains safe to return, so the
+        // guard must not over-trigger on ordinary child removals.
+        const dirty = document.createElement('div');
+        dirty.innerHTML = '<span>ok</span>';
+        const style = document.createElement('style');
+        style.textContent = '</style><img src=x onerror=alert(1)>';
+        dirty.appendChild(style);
+        document.body.appendChild(dirty);
+
+        const clean = DOMPurify.sanitize(dirty, { IN_PLACE: true });
+        assert.equal(clean, dirty, 'returns the input root');
+        assert.equal(
+          dirty.querySelector('style'),
+          null,
+          'dangerous rawtext child removed from the returned root'
+        );
+        assert.equal(
+          dirty.querySelector('span').textContent,
+          'ok',
+          'safe sibling content preserved'
+        );
+
+        if (dirty.parentNode) {
+          dirty.parentNode.removeChild(dirty);
+        }
+        window.xssed = false;
+      }
+    );
+
+    QUnit.test(
+      'throws instead of returning a style root force-removed for an element child',
+      (assert) => {
+        // Second root-kill reason on the rawtext axis: an element child makes
+        // the ELEMENT_MARKUP_PROBE canary skip the node, but the risky-CSS
+        // rule (<style> with an element child) still force-removes the
+        // attached root. Its literal text sibling re-opens markup on an HTML
+        // reparse ("<style><b></b></style><img ...>"), so the detached root
+        // must not be handed back either.
+        const dirty = document.createElement('style');
+        dirty.appendChild(document.createElement('b'));
+        dirty.appendChild(
+          document.createTextNode('</style><img src=x onerror=alert(1)>')
+        );
+        document.body.appendChild(dirty);
+
+        try {
+          assert.throws(
+            () => DOMPurify.sanitize(dirty, { IN_PLACE: true }),
+            /refusing to sanitize in place/,
+            'force-removed style root is not returned'
+          );
+          assert.ok(
+            DOMPurify.removed.some((entry) => entry.element === dirty),
+            'root was recorded as removed during the aborted call'
+          );
+        } finally {
+          if (dirty.parentNode) {
+            dirty.parentNode.removeChild(dirty);
+          }
+          window.xssed = false;
+        }
+      }
+    );
+
+    QUnit.test(
+      'throws instead of returning a force-removed ADD_TAGS rawtext root (xmp)',
+      (assert) => {
+        // The guard is not tied to <style>: any allow-listed rawtext root the
+        // walk kills is refused. <xmp> serializes its text literally, so an
+        // attached <xmp> root carrying its own end tag trips the mXSS canary
+        // and, if returned, re-opens "<img onerror>" on reparse.
+        const dirty = document.createElement('xmp');
+        dirty.textContent = '</xmp><img src=x onerror=alert(1)>';
+        document.body.appendChild(dirty);
+
+        try {
+          assert.throws(
+            () =>
+              DOMPurify.sanitize(dirty, { IN_PLACE: true, ADD_TAGS: ['xmp'] }),
+            /refusing to sanitize in place/,
+            'force-removed xmp root is not returned'
+          );
+        } finally {
+          if (dirty.parentNode) {
+            dirty.parentNode.removeChild(dirty);
+          }
+          window.xssed = false;
+        }
+      }
+    );
+
+    QUnit.test(
       'sanitizes attached open shadow root on the root host',
       (assert) => {
         // A host element passed to DOMPurify with IN_PLACE may already
